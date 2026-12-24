@@ -48,7 +48,8 @@ class Executor:
     def _run(executor: 'Executor', add: Callable, remove: Callable, bots: Union['Bot', List['Bot']],
              signals: tuple = (signal.SIGINT, signal.SIGTERM), shutdown_wait: int = 10):
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
 
         if not isinstance(bots, (list, tuple)):
             bots = (bots,)
@@ -79,7 +80,10 @@ class Executor:
 
         logger.info('Shutting down...')
 
-        loop.run_until_complete(stop())
+        try:
+            loop.run_until_complete(asyncio.wait_for(stop(), shutdown_wait))
+        except asyncio.TimeoutError:
+            logger.error('Executor shutdown timed out after %s seconds.', shutdown_wait)
 
         pending = asyncio.all_tasks(loop)
         waits = asyncio.wait_for(
@@ -100,3 +104,6 @@ class Executor:
             loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
 
         logger.info('Bye!')
+
+        asyncio.set_event_loop(None)
+        loop.close()

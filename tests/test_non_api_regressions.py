@@ -6,15 +6,17 @@
 import asyncio
 import importlib
 import sys
+import time
 import types
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from rocketgram import Bot, Connector, DeleteWebhook, Dispatcher, EntityType, MessageEntity, Update
 from rocketgram import UpdateType
 from rocketgram.context import context
-from rocketgram.errors import RocketgramParseError
-from rocketgram.executors import UpdatesExecutor, WebhookExecutor
+from rocketgram.errors import RocketgramNetworkError, RocketgramParseError
+from rocketgram.executors import Executor, UpdatesExecutor, WebhookExecutor
 from rocketgram.keyboards import InlineKeyboard, ReplyKeyboard
 from rocketgram.keyboards.errors import NotEnoughButtonsError
 from rocketgram.routers.dispatcher import commonfilters
@@ -198,6 +200,49 @@ class DispatcherRegressionTests(unittest.TestCase):
             await UpdatesExecutor._wait_tasks({task})
 
         asyncio.run(run())
+
+    def test_executor_shutdown_wait_includes_executor_stop(self):
+        class StuckExecutor(Executor):
+            @property
+            def bots(self):
+                return []
+
+            async def start(self):
+                asyncio.get_running_loop().call_later(0.01, asyncio.get_running_loop().stop)
+
+            async def stop(self):
+                await asyncio.Future()
+
+        started = time.monotonic()
+        with self.assertLogs('rocketgram.executors.executor', level='ERROR'):
+            Executor._run(StuckExecutor(), None, None, [], signals=(), shutdown_wait=0.01)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_polling_failure_retries_after_delay(self):
+        class FailingBot:
+            def __init__(self):
+                self.calls = []
+                self.retried = asyncio.Event()
+
+            async def send(self, request):
+                self.calls.append(asyncio.get_running_loop().time())
+                if len(self.calls) == 2:
+                    self.retried.set()
+                raise RocketgramNetworkError(RuntimeError('failed'))
+
+        async def run():
+            bot = FailingBot()
+            executor = UpdatesExecutor()
+            with patch('rocketgram.executors.updates.FAILURE_RETRY_DELAY', 0.02):
+                task = asyncio.create_task(executor._runner(bot))
+                await asyncio.wait_for(bot.retried.wait(), 0.5)
+                task.cancel()
+                await task
+
+            self.assertGreaterEqual(bot.calls[1] - bot.calls[0], 0.015)
+
+        with self.assertLogs('rocketgram.executors.updates', level='ERROR'):
+            asyncio.run(run())
 
     def test_allowed_updates_survive_start_after_add(self):
         class CapturingExecutor(UpdatesExecutor):

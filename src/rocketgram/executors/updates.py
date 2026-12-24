@@ -11,12 +11,13 @@ from typing import TYPE_CHECKING, Union, Optional, Dict, List, Set
 
 from .executor import Executor
 from ..api import GetMe, GetUpdates, DeleteWebhook, UpdateType
-from ..errors import RocketgramNetworkError, RocketgramNetworkTimeoutError
+from ..errors import RocketgramNetworkTimeoutError
 
 if TYPE_CHECKING:
     from ..bot import Bot
 
 logger = logging.getLogger('rocketgram.executors.updates')
+FAILURE_RETRY_DELAY = 1
 
 
 class UpdatesExecutor(Executor):
@@ -88,25 +89,26 @@ class UpdatesExecutor(Executor):
     async def _runner(self, bot: 'Bot', allowed_updates: Optional[List[UpdateType]] = None) -> Set[asyncio.Task]:
         offset = 0
         pending = set()
-        while True:
-            try:
-                resp = await bot.send(GetUpdates(offset + 1, allowed_updates=allowed_updates, timeout=self._timeout))
-                for update in resp.result:
-                    if offset < update.update_id:
-                        offset = update.update_id
+        try:
+            while True:
+                try:
+                    resp = await bot.send(GetUpdates(offset + 1, allowed_updates=allowed_updates,
+                                                     timeout=self._timeout))
+                    for update in resp.result:
+                        if offset < update.update_id:
+                            offset = update.update_id
 
-                    task = asyncio.create_task(bot.process(self, update))
-                    pending.add(task)
+                        task = asyncio.create_task(bot.process(self, update))
+                        pending.add(task)
 
-                pending = {t for t in pending if not t.done()}
-            except RocketgramNetworkTimeoutError:
-                pass
-            except RocketgramNetworkError:
-                logger.exception('Exception while processing updates')
-            except asyncio.CancelledError:
-                return pending
-            except Exception:  # noqa
-                logger.exception('Exception while processing updates')
+                    pending = {t for t in pending if not t.done()}
+                except RocketgramNetworkTimeoutError:
+                    pass
+                except Exception:  # noqa
+                    logger.exception('Exception while processing updates')
+                    await asyncio.sleep(FAILURE_RETRY_DELAY)
+        except asyncio.CancelledError:
+            return pending
 
     def _start_bot(self, bot: 'Bot', allowed_updates: Optional[List[UpdateType]] = None):
         assert bot in self._bots, 'Unknown bot!'
