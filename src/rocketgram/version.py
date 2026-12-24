@@ -4,4 +4,4 @@
 
 
 def version():
-    return "v6.1.0"
+    return "v6.1.1"
