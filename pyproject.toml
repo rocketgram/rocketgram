@@ -52,7 +52,7 @@ ujson = [
     "ujson~=5.9.0",
 ]
 orjson = [
-    "orjson~=3.9.15",
+    "orjson~=3.13.0",
 ]
 [build-system]
 requires = ["pdm-backend"]
